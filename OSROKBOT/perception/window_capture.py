@@ -1,6 +1,6 @@
 # gaming-agent-lab/OSROKBOT/perception/window_capture.py
 import ctypes
-import os
+from ctypes import wintypes
 import platform
 from typing import Dict, List, Optional, Tuple, Union
 import numpy as np
@@ -81,6 +81,37 @@ class WindowCapture:
         # Convert BGRA buffer from MSS to BGR for OpenCV
         bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         return np.ascontiguousarray(bgr)
+
+    @staticmethod
+    def foreground_client(title: str) -> tuple[int, dict[str, int]] | None:
+        """Identify the foreground game and its client area in physical screen pixels."""
+        if platform.system() != "Windows":
+            raise RuntimeError("Game window capture requires Windows.")
+        enable_windows_dpi_awareness()
+        ui = ctypes.windll.user32
+        ui.GetForegroundWindow.restype = wintypes.HWND
+        ui.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        ui.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        ui.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+        hwnd = ui.GetForegroundWindow()
+        caption = ctypes.create_unicode_buffer(512)
+        if not hwnd or not ui.GetWindowTextW(hwnd, caption, len(caption)) or caption.value != title:
+            return None
+        rect, origin = wintypes.RECT(), wintypes.POINT()
+        if not ui.GetClientRect(hwnd, ctypes.byref(rect)) or not ui.ClientToScreen(hwnd, ctypes.byref(origin)):
+            return None
+        if rect.right <= 0 or rect.bottom <= 0:
+            return None
+        return hwnd, {"left": origin.x, "top": origin.y, "width": rect.right, "height": rect.bottom}
+
+    def grab_client_rois(self, title: str, client: tuple[int, dict[str, int]], roi_map: dict) -> dict[str, np.ndarray]:
+        if self.foreground_client(title) != client:
+            raise RuntimeError("Game focus or window geometry changed before capture. Retry the reading.")
+        bounds = client[1]
+        frame = np.asarray(self.sct.grab(bounds))
+        if self.foreground_client(title) != client:
+            raise RuntimeError("Game focus or window geometry changed during capture. Retry the reading.")
+        return self.slice_relative_rois(cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR), roi_map)
 
     @staticmethod
     def slice_relative_rois(

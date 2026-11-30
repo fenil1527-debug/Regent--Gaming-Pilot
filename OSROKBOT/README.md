@@ -1,6 +1,18 @@
 
 # OSROKBOT - Open Source Rise of Kingdoms Bot
 
+## Check a Rise of Kingdoms resource budget
+
+From `OSROKBOT`, install Tesseract on the machine and the Python dependencies below. Regent reads the food, wood, stone, and gold counters using the positions in `config/roi_maps.yaml`.
+
+```powershell
+python -m pip install -r requirements-headless.txt opencv-python mss PyYAML pytesseract
+python main.py advise --image city.png --need food=15K --need wood=1.5K
+python main.py advise --window --need gold=250K
+```
+
+Use a screenshot of the entire game client area with the resource bar visible. For window capture on Windows, bring the game window named in `config/runtime_mode.yaml` to the foreground within ten seconds and keep the counters unobstructed. Regent takes three samples and uses a balance when two verified readings agree. The command prints the displayed balances and any shortages, then exits. Omit `--need` to read the counters alone. Balances abbreviated in the HUD have the same precision as the displayed text.
+
 ## Regent Phase 1 simulator
 
 Run these commands from the `OSROKBOT` directory with Python 3.11 or newer.

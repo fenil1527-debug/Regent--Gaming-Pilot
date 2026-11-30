@@ -83,7 +83,11 @@ if __name__ == "__main__":
     active_mode = verify_mode_and_safety(runtime_config)
 
     # Test on a screenshot if passed via command line: python main.py screenshot.png
-    if len(sys.argv) > 1:
+    if sys.argv[1:2] == ["advise"]:
+        from resource_advisor import run
+
+        run(sys.argv[2:], runtime_config, roi_config)
+    elif len(sys.argv) > 1:
         run_single_image_test(sys.argv[1], runtime_config, roi_config)
     else:
-        print("Ready! Run 'python main.py screenshot.png' to test your OCR pipeline.")
+        print("Read game resources with 'python main.py advise --help' or test a single crop with 'python main.py screenshot.png'.")

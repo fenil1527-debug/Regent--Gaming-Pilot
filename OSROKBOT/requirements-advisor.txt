@@ -1,0 +1,5 @@
+-r requirements-headless.txt
+opencv-python-headless>=4.8,<6
+mss>=9,<11
+PyYAML>=6,<7
+pytesseract>=0.3.10,<0.4

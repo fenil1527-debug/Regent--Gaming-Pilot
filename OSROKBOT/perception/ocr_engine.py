@@ -1,12 +1,14 @@
 # gaming-agent-lab/OSROKBOT/perception/ocr_engine.py
 import os
-import re
+import shutil
 import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 import numpy as np
 import cv2
+
+from schema.resource_amount import parse_resource_amount
 
 # Check for EasyOCR availability
 try:
@@ -75,59 +77,13 @@ class ConfidenceGatedOCR:
                     self.reader = None
 
         if self.reader is None:
-            if PYTESSERACT_AVAILABLE:
+            if PYTESSERACT_AVAILABLE and shutil.which(pytesseract.pytesseract.tesseract_cmd):
                 self.engine_name = "pytesseract"
                 print("[OCR] Using PyTesseract engine.")
             else:
-                print("[WARN] Neither EasyOCR nor PyTesseract is available. Install 'easyocr' or 'pytesseract'.")
+                print("[WARN] Install EasyOCR or install both PyTesseract and the Tesseract executable.")
 
-    @staticmethod
-    def _parse_game_number(raw_text: str) -> Optional[int]:
-        """
-        Converts game shorthand like '1.5M', '240K', or '12,450' into an integer.
-        Returns None (UNKNOWN) if text cannot be parsed cleanly. NEVER co-erces to 0!
-        """
-        if not raw_text:
-            return None
-
-        # Clean string: strip whitespace, trailing punctuation (. , : ;)
-        cleaned = raw_text.strip().rstrip(".,;:_-").upper().replace(" ", "")
-        if not cleaned:
-            return None
-
-        multiplier = 1
-        if cleaned.endswith("K"):
-            multiplier = 1_000
-            cleaned = cleaned[:-1]
-        elif cleaned.endswith("M"):
-            multiplier = 1_000_000
-            cleaned = cleaned[:-1]
-        elif cleaned.endswith("B"):
-            multiplier = 1_000_000_000
-            cleaned = cleaned[:-1]
-
-        # Handle European decimal commas like 1,5M -> 1.5M
-        if "," in cleaned and "." not in cleaned:
-            parts = cleaned.split(",")
-            if len(parts) == 2 and len(parts[1]) <= 2:
-                cleaned = f"{parts[0]}.{parts[1]}"
-            else:
-                cleaned = cleaned.replace(",", "")
-        else:
-            cleaned = cleaned.replace(",", "")
-
-        # Strip any remaining trailing dots (e.g. from OCR artifacts "12450.")
-        cleaned = cleaned.strip().rstrip(".")
-
-        # Match clean number pattern (e.g. "12450" or "1.5")
-        match = re.match(r"^(\d+(?:\.\d+)?)$", cleaned)
-        if not match:
-            return None
-
-        try:
-            return int(round(float(match.group(1)) * multiplier))
-        except (ValueError, OverflowError):
-            return None
+    _parse_game_number = staticmethod(parse_resource_amount)
 
     def _read_with_easyocr(
         self, image: np.ndarray
@@ -213,7 +169,7 @@ class ConfidenceGatedOCR:
         # 1. Query the active OCR engine
         if self.engine_name.startswith("easyocr") and self.reader is not None:
             results = self._read_with_easyocr(processed_image)
-        elif PYTESSERACT_AVAILABLE:
+        elif self.engine_name == "pytesseract":
             results = self._read_with_pytesseract(processed_image)
         else:
             results = []
@@ -229,10 +185,10 @@ class ConfidenceGatedOCR:
                 timestamp=now,
             )
 
-        # Combine detected text blocks and average their confidence
+        # Every token contributes digits or a multiplier to the final amount.
         combined_text = "".join([str(item[1]).strip() for item in results])
         confidences = [float(item[2]) for item in results if len(item) > 2]
-        avg_confidence = float(np.mean(confidences)) if confidences else 0.0
+        confidence = min(confidences) if confidences and all(0 <= c <= 1 for c in confidences) else 0.0
 
         parsed_val = self._parse_game_number(combined_text)
 
@@ -242,15 +198,15 @@ class ConfidenceGatedOCR:
                 roi_name=roi_name,
                 raw_text=combined_text,
                 parsed_value=None,
-                confidence=round(avg_confidence, 4),
+                confidence=round(confidence, 4),
                 status="UNKNOWN",
                 timestamp=now,
             )
 
         # Gate by confidence thresholds (Flaw-10 resolution)
-        if avg_confidence >= self.verified_threshold:
+        if confidence >= self.verified_threshold:
             status = "VERIFIED"
-        elif avg_confidence >= self.uncertain_threshold:
+        elif confidence >= self.uncertain_threshold:
             status = "UNCERTAIN"
         else:
             # Below threshold is rejected as UNKNOWN so bad reads don't corrupt state
@@ -258,7 +214,7 @@ class ConfidenceGatedOCR:
                 roi_name=roi_name,
                 raw_text=combined_text,
                 parsed_value=None,
-                confidence=round(avg_confidence, 4),
+                confidence=round(confidence, 4),
                 status="UNKNOWN",
                 timestamp=now,
             )
@@ -267,7 +223,7 @@ class ConfidenceGatedOCR:
             roi_name=roi_name,
             raw_text=combined_text,
             parsed_value=parsed_val if status == "VERIFIED" else None,
-            confidence=round(avg_confidence, 4),
+            confidence=round(confidence, 4),
             status=status,
             timestamp=now,
         )

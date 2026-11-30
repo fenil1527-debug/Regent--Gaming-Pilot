@@ -13,6 +13,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
+from schema.resource_amount import parse_resource_amount
 from schema.game_state import (
     FourTierResourceAccount,
     GameState,
@@ -47,27 +48,6 @@ class ROKLiveAdapter(BaseGameAdapter):
         self._verified_balances: dict[ResourceType, tuple[int, float]] = {}
         self._suspect_balances: dict[ResourceType, tuple[int, float]] = {}
 
-    def _parse_game_number(self, text: Optional[str]) -> Optional[int]:
-        if not isinstance(text, str) or not text:
-            return None
-        clean = text.strip().upper().replace(",", "").replace(" ", "")
-        mult = 1.0
-        if clean.endswith("K"):
-            mult = 1_000.0
-            clean = clean[:-1]
-        elif clean.endswith("M"):
-            mult = 1_000_000.0
-            clean = clean[:-1]
-        elif clean.endswith("B"):
-            mult = 1_000_000_000.0
-            clean = clean[:-1]
-
-        try:
-            val = float(clean)
-            return int(val * mult) if val >= 0 else None
-        except (ValueError, OverflowError):
-            return None
-
     def ingest(
         self, raw_observations: Dict[str, Any], *, expected_spend: dict[ResourceType, int] | None = None,
     ) -> GameState:
@@ -96,6 +76,8 @@ class ROKLiveAdapter(BaseGameAdapter):
 
         for r_type, key in res_mapping.items():
             entry = raw_observations.get(key, {})
+            if not isinstance(entry, dict):
+                entry = {}
             raw_text = entry.get("text", "")
             try:
                 conf = float(entry.get("conf", 0.0))
@@ -104,7 +86,7 @@ class ROKLiveAdapter(BaseGameAdapter):
             if not math.isfinite(conf) or not 0.0 <= conf <= 1.0:
                 conf = 0.0
 
-            parsed_val = self._parse_game_number(raw_text)
+            parsed_val = parse_resource_amount(raw_text)
 
             if parsed_val is not None and conf >= 0.90:
                 status = ObservationStatus.VERIFIED
@@ -190,7 +172,7 @@ class ROKLiveAdapter(BaseGameAdapter):
                 f"to attack Barbarians at coordinates ({action.target_x}, {action.target_y})."
             )
         elif action.action_type == SimActionType.UPGRADE_BUILDING:
-            advice = f"[CO-PILOT ADVISORY] Safe to proceed with City Hall upgrade (Resource margin verified)."
+            advice = "[CO-PILOT ADVISORY] Check the displayed cost and prerequisites for the City Hall upgrade."
         elif action.action_type == SimActionType.RECALL_MARCH:
             advice = f"[CO-PILOT ADVISORY] Recommend recalling March #{action.march_id} to base."
         else:
