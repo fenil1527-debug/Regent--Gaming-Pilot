@@ -1,6 +1,26 @@
 
 # OSROKBOT - Open Source Rise of Kingdoms Bot
 
+## Regent Phase 1 simulator
+
+Run these commands from the `OSROKBOT` directory with Python 3.11 or newer.
+
+```powershell
+python -m pip install -r requirements-headless.txt
+python -m unittest discover -s tests
+python main.py benchmark --report phase1-results.json
+```
+
+The benchmark trains and evaluates the random, static heuristic, ablated RL, and hybrid policies on the bundled synthetic scenarios. It reports held-out completion, repeated mistakes, invalid actions, tail progress, resource use, and runtime. It also measures 1,000 complete episodes against the simulator's time and memory budget. Add `--require-pass` to have the command exit with an error when either acceptance check fails.
+
+Use `--replicate` to run the same comparison on 80 separate seeds. Pass a starting seed, such as `--replicate 2000`, to choose a fresh cohort. Training and held-out evaluation use different generator seeds and scenario definitions. The paired confidence intervals use the training seed as the independent unit.
+
+```powershell
+python main.py benchmark --replicate 2000 --require-pass --report phase1-confirmation.json
+```
+
+For a Phase 1 smoke test of OCR, install the screenshot dependencies from `requirements.txt`, install Tesseract or EasyOCR, then run `python main.py path/to/screenshot.png`. The screenshot command uses the test ROI from `config/roi_maps.yaml` and prints a confidence-gated observation.
+
 OSROKBOT is a highly customizable, open-source bot for Rise of Kingdoms. Utilizing state machines and image detection, it provides a powerful platform for automation within the game. It is designed to be scalable, working with any 16:9 ratio screen.
 
 This bot is not intended for mainstream users as it requires setup and likely some thinkering with the project. More than anything, this project should be a fun example for developers to play with.

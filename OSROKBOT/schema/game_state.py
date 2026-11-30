@@ -56,10 +56,15 @@ class FourTierResourceAccount(BaseModel):
     status: ObservationStatus = Field(default=ObservationStatus.UNKNOWN)
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     last_updated: float = Field(default_factory=time.time)
+    observed_at_monotonic: Optional[float] = None
 
     def is_fresh(self, max_staleness_sec: float = 15.0) -> bool:
         """Part 18: Telemetry freshness evaluation."""
-        return (time.time() - self.last_updated) <= max_staleness_sec
+        if self.observed_at_monotonic is not None:
+            age = time.monotonic() - self.observed_at_monotonic
+        else:
+            age = time.time() - self.last_updated
+        return 0 <= age <= max_staleness_sec
 
     def reserve(self, amount: int) -> bool:
         """Transactional reservation: moves liquid available into reserved tier."""
@@ -163,11 +168,14 @@ class GameState(BaseModel):
     Domain-invariant representation shared across Simulator and Live Game Adapters.
     """
     timestamp: float = Field(default_factory=time.time)
+    observed_at_monotonic: Optional[float] = None
     operational_mode: str = Field(default="SIM_MODE")
     freshness_decay_sec: float = Field(default=15.0, gt=0.0)
 
     # City & Macro Information
     city_level: Optional[int] = Field(default=None)
+    research_level: Optional[int] = Field(default=None, ge=0)
+    city_queue_remaining_sec: Optional[float] = Field(default=None, ge=0.0)
     power: Optional[int] = Field(default=None)
     active_marches_count: Optional[int] = Field(default=None)
     max_marches_count: int = Field(default=5, ge=1, le=10)
@@ -184,6 +192,7 @@ class GameState(BaseModel):
     # Observation metadata
     global_status: ObservationStatus = Field(default=ObservationStatus.UNKNOWN)
     provenance: str = Field(default="SIMULATOR")  # "SIMULATOR" or "OCR_LIVE_INGESTION"
+    observation_conflicts: List[ResourceType] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def populate_default_resources(self) -> GameState:
@@ -200,7 +209,13 @@ class GameState(BaseModel):
     def is_fresh(self, max_age: Optional[float] = None) -> bool:
         """Part 18: Checks whether overall state observation has decayed."""
         threshold = max_age if max_age is not None else self.freshness_decay_sec
-        return (time.time() - self.timestamp) <= threshold
+        if self.operational_mode == "SIM_MODE" and self.provenance == "SIMULATOR":
+            return True
+        if self.observed_at_monotonic is not None:
+            age = time.monotonic() - self.observed_at_monotonic
+        else:
+            age = time.time() - self.timestamp
+        return 0 <= age <= threshold
 
     def get_effective_liquid_resource(self, r_type: ResourceType) -> Optional[int]:
         """
@@ -208,7 +223,10 @@ class GameState(BaseModel):
         Returns None if resource balance is UNKNOWN (Part 12).
         """
         acct = self.resources.get(r_type)
-        if acct is None or acct.available is None:
+        if (
+            acct is None or acct.available is None or acct.status != ObservationStatus.VERIFIED
+            or (self.operational_mode != "SIM_MODE" and not acct.is_fresh(self.freshness_decay_sec))
+        ):
             return None
         return max(0, acct.available - acct.reserved - acct.committed)
 

@@ -266,7 +266,7 @@ class ConfidenceGatedOCR:
         return ObservationResult(
             roi_name=roi_name,
             raw_text=combined_text,
-            parsed_value=parsed_val,
+            parsed_value=parsed_val if status == "VERIFIED" else None,
             confidence=round(avg_confidence, 4),
             status=status,
             timestamp=now,

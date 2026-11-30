@@ -6,6 +6,7 @@ Provides reproducible test fixtures for strategy evaluation and policy benchmark
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 from schema.game_state import (
@@ -15,7 +16,61 @@ from schema.game_state import (
     ResourceType,
     TileType,
 )
-from simulator.engine import SimAction, SimActionType, StrategySimulator
+from simulator.engine import FailureKind, SimAction, SimActionType, StrategySimulator
+
+
+@dataclass(frozen=True)
+class Scenario:
+    name: str
+    city_level: int = 1
+    recruits: int = 0
+    supplies: int = 0
+    camps: int = 0
+    deadline: int = 18
+    starting_food: int = 32_000
+    starting_wood: int = 24_000
+
+
+class StrategyEpisode:
+    """A finite synthetic scenario using the standard simulator and action API."""
+
+    def __init__(self, scenario: Scenario, seed: int):
+        self.scenario = scenario
+        self.sim = ScenarioGenerator.make_resource_gathering_scenario(
+            seed=seed, grid_radius=2, rich_nodes_count=4,
+        )
+        self.sim.training_min_city_level = 3
+        self.sim.resources[ResourceType.FOOD].available = scenario.starting_food
+        self.sim.resources[ResourceType.WOOD].available = scenario.starting_wood
+        self.sim.gather_rate_per_sec = 1_000.0
+        for march in self.sim.marches.values():
+            march.load_capacity = 5_000
+        self.sim.tiles["2_2"] = GridTile(
+            x=2, y=2, tile_type=TileType.BARBARIAN_CAMP, level=2,
+            remaining_resources=5_000, danger_level=2.0, last_scouted=0.0,
+        )
+
+    def remaining(self) -> tuple[int, int, int, int]:
+        goal, sim = self.scenario, self.sim
+        return (
+            max(0, goal.city_level - sim.city_level),
+            max(0, goal.recruits - sim.troops_trained),
+            max(0, goal.supplies - sim.gathered[ResourceType.WOOD]),
+            max(0, goal.camps - sim.camps_cleared),
+        )
+
+    def progress(self) -> float:
+        goal = self.scenario
+        targets = (goal.city_level - 1, goal.recruits, goal.supplies, goal.camps)
+        fractions = [
+            1 - left / target for left, target in zip(self.remaining(), targets) if target > 0
+        ]
+        return sum(fractions) / len(fractions) if fractions else 1.0
+
+    def objective_failures(self) -> tuple[FailureKind, ...]:
+        if self.sim.tick_count >= self.scenario.deadline and any(self.remaining()):
+            return (FailureKind.MISSED_DEADLINE,)
+        return ()
 
 
 class ScenarioGenerator:

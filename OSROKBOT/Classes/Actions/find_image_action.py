@@ -15,12 +15,4 @@ class FindImageAction(Action):
 
     def execute(self):
         screenshot, win = self.window_handler.screenshot_window(self.window_title)
-        scaling_factor, matches, num_matches, _, _, _ = self.image_finder._match_image(self.image, screenshot)
-
-        # Check if the number of matches is greater or equal to the specified count
-        if num_matches >= self.count:
-            print(f"Found {self.image} {num_matches} times, satisfying the count condition of {self.count}.", "green")
-            return True
-        else:
-            print(f"Found {self.image} {num_matches} times, not satisfying the count condition of {self.count}.", "red")
-            return False
+        return self.image_finder.find_image(self.image, screenshot, win, min_matches=self.count)

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import math
 import random
-import time
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,6 +38,26 @@ class SimActionType(str, Enum):
     RECALL_MARCH = "RECALL_MARCH"
     UPGRADE_BUILDING = "UPGRADE_BUILDING"
     TRAIN_TROOPS = "TRAIN_TROOPS"
+    RESEARCH = "RESEARCH"
+
+
+class FailureKind(str, Enum):
+    ACTION = "ACTION_FAILURE"
+    LOST_BATTLE = "LOST_BATTLE"
+    MISSED_DEADLINE = "MISSED_OBJECTIVE_DEADLINE"
+    TERMINAL = "TERMINAL_FAILURE"
+
+
+UPGRADE_COST = 10_000
+TRAINING_COST = 5_000
+TRAINING_BATCH = 1_000
+RESEARCH_COST = 5_000
+RESOURCE_TILES = {
+    TileType.RESOURCE_FOOD: ResourceType.FOOD,
+    TileType.RESOURCE_WOOD: ResourceType.WOOD,
+    TileType.RESOURCE_STONE: ResourceType.STONE,
+    TileType.RESOURCE_GOLD: ResourceType.GOLD,
+}
 
 
 class SimAction:
@@ -74,6 +93,9 @@ class StrategySimulator:
         gather_rate_per_sec: float = 60.0,
         base_march_speed: float = 1.5,
         seed: Optional[int] = 42,
+        training_min_city_level: int = 2,
+        storage_capacity: int = 250_000,
+        upgrade_duration: float = 0.0,
     ):
         self.grid_radius = grid_radius
         self.max_marches = max_marches
@@ -81,6 +103,9 @@ class StrategySimulator:
         self.base_march_speed = base_march_speed
         self.rng = random.Random(seed)
         self.seed = seed
+        self.training_min_city_level = training_min_city_level
+        self.storage_capacity = storage_capacity
+        self.upgrade_duration = upgrade_duration
 
         # Simulation clock
         self.sim_time: float = 0.0
@@ -89,8 +114,6 @@ class StrategySimulator:
         # State storage
         self.city_x = 0
         self.city_y = 0
-        self.city_level = 1
-        self.idle_reserve_troops = 10000
 
         self.resources: Dict[ResourceType, FourTierResourceAccount] = {}
         self.marches: Dict[int, MarchState] = {}
@@ -98,16 +121,29 @@ class StrategySimulator:
 
         self.reset(seed=seed)
 
+    def _terminal(self) -> bool:
+        return (
+            not self.idle_reserve_troops
+            and not any(unit.count for march in self.marches.values() for unit in march.troops)
+            and all(account.available == 0 for account in self.resources.values())
+        )
+
     def reset(self, seed: Optional[int] = None) -> GameState:
         """Resets simulator to clean initial state with optional deterministic seed."""
         if seed is not None:
             self.seed = seed
-            self.rng = random.Random(seed)
+        self.rng.seed(self.seed)
 
         self.sim_time = 0.0
         self.tick_count = 0
         self.city_level = 1
         self.idle_reserve_troops = 10000
+        self.research_level = 0
+        self.city_project = None
+        self.city_project_done_at = 0.0
+        self.troops_trained = 0
+        self.camps_cleared = 0
+        self.gathered = dict.fromkeys(ResourceType, 0)
 
         # Initialize four-tier resource pools with starting balances
         self.resources = {
@@ -271,18 +307,34 @@ class StrategySimulator:
                         last_scouted=self.sim_time,
                     )
 
-    def tick(self, dt: float = 1.0) -> None:
+    def _deposit(self, resource: ResourceType, amount: int) -> int:
+        account = self.resources[resource]
+        if account.available is None:
+            return 0
+        credited = min(amount, max(0, self.storage_capacity - account.available))
+        account.available += credited
+        account.last_updated = self.sim_time
+        return credited
+
+    def tick(self, dt: float = 1.0) -> list[FailureKind]:
         """
         Discrete simulation step advancing environmental clock and mechanics by dt seconds.
         """
+        if not math.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
         self.sim_time += dt
         self.tick_count += 1
+        failures = []
+        if self.city_project and self.sim_time >= self.city_project_done_at:
+            if self.city_project == SimActionType.UPGRADE_BUILDING:
+                self.city_level += 1
+            else:
+                self.research_level += 1
+            self.city_project = None
 
         # 1. Base city passive income (10 Food/Wood per sec)
-        if ResourceType.FOOD in self.resources and self.resources[ResourceType.FOOD].available is not None:
-            self.resources[ResourceType.FOOD].available += int(10 * dt)
-        if ResourceType.WOOD in self.resources and self.resources[ResourceType.WOOD].available is not None:
-            self.resources[ResourceType.WOOD].available += int(10 * dt)
+        self._deposit(ResourceType.FOOD, int(10 * dt))
+        self._deposit(ResourceType.WOOD, int(10 * dt))
 
         # 2. Advance active marches
         for march in self.marches.values():
@@ -362,7 +414,8 @@ class StrategySimulator:
                     (u.count or 0) * (u.health / 100.0) * (u.tier * 1.2) for u in march.troops
                 )
 
-                if player_power > barb_power:
+                win_probability = player_power / (player_power + barb_power)
+                if self.rng.random() < win_probability:
                     # Player Victory: secure loot and return
                     loot = tile.remaining_resources or (tile.level * 2500)
                     march.current_load = min(march.load_capacity, loot)
@@ -370,9 +423,11 @@ class StrategySimulator:
                     tile.tile_type = TileType.EMPTY
                     tile.remaining_resources = 0
                     tile.danger_level = 0.0
+                    self.camps_cleared += 1
                     self._order_march_return(march)
                 else:
                     # Player Defeat: take casualties and retreat
+                    failures.append(FailureKind.LOST_BATTLE)
                     for u in march.troops:
                         u.health = max(20.0, u.health - 40.0)
                         if u.count is not None:
@@ -393,10 +448,8 @@ class StrategySimulator:
 
                     # Deposit collected load into Available tier (Part 52)
                     if march.target_resource_type and march.current_load > 0:
-                        r_acct = self.resources.get(march.target_resource_type)
-                        if r_acct and r_acct.available is not None:
-                            r_acct.available += march.current_load
-                            r_acct.last_updated = self.sim_time
+                        resource = march.target_resource_type
+                        self.gathered[resource] += self._deposit(resource, march.current_load)
 
                     march.current_load = 0
                     march.status = MarchStatus.IDLE
@@ -407,6 +460,7 @@ class StrategySimulator:
                     march.current_x += (dx / dist) * step_dist
                     march.current_y += (dy / dist) * step_dist
                     march.eta_sec = (dist - step_dist) / march.speed
+        return failures
 
     def _order_march_return(self, march: MarchState) -> None:
         march.status = MarchStatus.RETURNING
@@ -421,26 +475,14 @@ class StrategySimulator:
 
         t_key = self._tile_key(target_x, target_y)
         tile = self.tiles.get(t_key)
-        if not tile or tile.tile_type not in (
-            TileType.RESOURCE_FOOD,
-            TileType.RESOURCE_WOOD,
-            TileType.RESOURCE_STONE,
-            TileType.RESOURCE_GOLD,
-        ):
+        if not tile or tile.tile_type not in RESOURCE_TILES or not tile.remaining_resources:
             return False
 
         march.status = MarchStatus.MOVING_TO_TARGET
         march.target_x = float(target_x)
         march.target_y = float(target_y)
 
-        # Map tile type to resource type
-        type_mapping = {
-            TileType.RESOURCE_FOOD: ResourceType.FOOD,
-            TileType.RESOURCE_WOOD: ResourceType.WOOD,
-            TileType.RESOURCE_STONE: ResourceType.STONE,
-            TileType.RESOURCE_GOLD: ResourceType.GOLD,
-        }
-        march.target_resource_type = type_mapping.get(tile.tile_type)
+        march.target_resource_type = RESOURCE_TILES[tile.tile_type]
         return True
 
     def dispatch_attack(self, march_id: int, target_x: int, target_y: int) -> bool:
@@ -468,14 +510,14 @@ class StrategySimulator:
         f_acct = self.resources.get(ResourceType.FOOD)
         w_acct = self.resources.get(ResourceType.WOOD)
 
-        if not f_acct or not w_acct:
+        if self.city_project is not None or not f_acct or not w_acct:
             return False
 
         # Phase 1: Reserve
-        if not (f_acct.reserve(food_cost) and w_acct.reserve(wood_cost)):
-            # Rollback any partial reservation
+        if not f_acct.reserve(food_cost):
+            return False
+        if not w_acct.reserve(wood_cost):
             f_acct.release_reservation(food_cost)
-            w_acct.release_reservation(wood_cost)
             return False
 
         # Phase 2: Commit & Expend
@@ -485,7 +527,35 @@ class StrategySimulator:
         f_acct.expend(food_cost)
         w_acct.expend(wood_cost)
 
-        self.city_level += 1
+        if self.upgrade_duration > 0:
+            self.city_project = SimActionType.UPGRADE_BUILDING
+            self.city_project_done_at = self.sim_time + self.upgrade_duration
+        else:
+            self.city_level += 1
+        return True
+
+    def research(self) -> bool:
+        if self.city_project is not None or self.city_level < 2:
+            return False
+        gold = self.resources[ResourceType.GOLD]
+        if not gold.reserve(RESEARCH_COST):
+            return False
+        gold.commit(RESEARCH_COST)
+        gold.expend(RESEARCH_COST)
+        self.city_project = SimActionType.RESEARCH
+        self.city_project_done_at = self.sim_time + 3.0
+        return True
+
+    def train_troops(self) -> bool:
+        if self.city_level < self.training_min_city_level:
+            return False
+        food = self.resources[ResourceType.FOOD]
+        if not food.reserve(TRAINING_COST):
+            return False
+        food.commit(TRAINING_COST)
+        food.expend(TRAINING_COST)
+        self.idle_reserve_troops += TRAINING_BATCH
+        self.troops_trained += TRAINING_BATCH
         return True
 
     def step(
@@ -495,8 +565,16 @@ class StrategySimulator:
         Executes action and advances simulation time by dt.
         Returns: (next_state, reward, terminated, truncated, info)
         """
+        if not math.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and positive")
+        if self._terminal():
+            return self.get_state(), 0.0, True, False, {
+                "success": False, "sim_time": self.sim_time, "tick": self.tick_count,
+                "failures": [FailureKind.TERMINAL], "failure_reason": None,
+            }
         reward = 0.0
-        success = False
+        success = action.action_type == SimActionType.NOOP
+        reason = None
 
         if action.action_type == SimActionType.DISPATCH_GATHER_MARCH:
             if action.march_id and action.target_x is not None and action.target_y is not None:
@@ -509,23 +587,38 @@ class StrategySimulator:
                 reward += 1.5 if success else -0.5
 
         elif action.action_type == SimActionType.RECALL_MARCH:
-            if action.march_id and action.march_id in self.marches:
+            if action.march_id in self.marches and self.marches[action.march_id].status in (
+                MarchStatus.MOVING_TO_TARGET, MarchStatus.GATHERING
+            ):
                 self._order_march_return(self.marches[action.march_id])
                 success = True
 
         elif action.action_type == SimActionType.UPGRADE_BUILDING:
-            success = self.upgrade_building(food_cost=action.amount or 10000, wood_cost=action.amount or 10000)
+            success = self.upgrade_building(food_cost=action.amount or UPGRADE_COST, wood_cost=action.amount or UPGRADE_COST)
             reward += 10.0 if success else -1.0
+        elif action.action_type == SimActionType.TRAIN_TROOPS:
+            success = self.train_troops()
+            if not success and self.city_level < self.training_min_city_level:
+                reason = "CITY_LEVEL_PREREQUISITE"
+        elif action.action_type == SimActionType.RESEARCH:
+            success = self.research()
+            if not success and self.city_level < 2:
+                reason = "CITY_LEVEL_PREREQUISITE"
 
-        # Run internal simulation tick
-        self.tick(dt=dt)
+        failures = self.tick(dt=dt)
+        if not success:
+            failures.append(FailureKind.ACTION)
+        terminated = self._terminal()
+        if terminated:
+            failures.append(FailureKind.TERMINAL)
 
         next_state = self.get_state()
-        terminated = False
-        truncated = False
-        info = {"success": success, "sim_time": self.sim_time, "tick": self.tick_count}
+        info = {
+            "success": success, "sim_time": self.sim_time, "tick": self.tick_count,
+            "failures": failures, "failure_reason": reason,
+        }
 
-        return next_state, reward, terminated, truncated, info
+        return next_state, reward, terminated, False, info
 
     def get_state(self) -> GameState:
         """Projects current internal state into the unified Pydantic GameState model."""
@@ -535,11 +628,16 @@ class StrategySimulator:
             operational_mode="SIM_MODE",
             freshness_decay_sec=15.0,
             city_level=self.city_level,
+            research_level=self.research_level,
+            city_queue_remaining_sec=max(0.0, self.city_project_done_at - self.sim_time),
             active_marches_count=active_marches,
             max_marches_count=self.max_marches,
-            resources=dict(self.resources),
-            marches=list(self.marches.values()),
-            tiles=dict(self.tiles),
+            resources={kind: account.model_copy() for kind, account in self.resources.items()},
+            marches=[
+                march.model_copy(update={"troops": [unit.model_copy() for unit in march.troops]})
+                for march in self.marches.values()
+            ],
+            tiles={key: tile.model_copy() for key, tile in self.tiles.items()},
             global_status=ObservationStatus.VERIFIED,
             provenance="SIMULATOR",
         )

@@ -17,4 +17,5 @@ opencv-python
 pyyaml>=6.0
 psutil
 easyocr
+-r requirements-headless.txt
 

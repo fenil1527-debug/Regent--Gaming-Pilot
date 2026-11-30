@@ -73,7 +73,12 @@ class EventStreamer:
         if len(raw_json) > 1000:
             # Truncate details safely
             record["data"] = {"_truncated": True, "preview": str(details)[:150]}
-            raw_json = json.dumps(record, separators=(",", ":"), default=str)[:1000]
+            raw_json = json.dumps(record, separators=(",", ":"), default=str)
+            if len(raw_json) > 1000:
+                record["comp"] = component[:24]
+                record["type"] = event_type[:24]
+                record["data"] = {"_truncated": True}
+                raw_json = json.dumps(record, separators=(",", ":"), default=str)
 
         with self.lock:
             self.ring_buffer.append(record)

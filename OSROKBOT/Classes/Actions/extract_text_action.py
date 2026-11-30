@@ -1,7 +1,7 @@
 # OSROKBOT/Classes/Actions/extract_text_action.py
 import os
 import time
-from collections import Counter
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -186,24 +186,23 @@ class ExtractTextAction(Action):
         verified_thresh = getattr(global_vars, "OCR_VERIFIED_THRESHOLD", 0.90)
         required_votes = getattr(global_vars, "CONSENSUS_REQUIRED_VOTES", 2)
 
-        valid_reads = []
-        confidences = []
-
-        # Legacy file reading mode if image_path exists and region is default
-        if self.image_path and os.path.exists(self.image_path) and "region" not in self.data:
+        # Saved text crops have their own confidence gate. March availability always uses live frames.
+        file_mode = (
+            self.description != "marchcount" and self.image_path
+            and os.path.isfile(self.image_path) and "region" not in self.data
+        )
+        if file_mode:
             frame = cv2.imread(self.image_path)
-            if frame is not None:
-                crops = [frame]
-            else:
-                crops = []
-        else:
-            crops = None
+            consensus_frames = required_votes = 1
+        reads = defaultdict(list)
+        verified_text = None
 
         for i in range(consensus_frames):
-            if crops is not None and len(crops) > 0:
-                crop = crops[0]
-            else:
-                crop = self._grab_roi_frame(region)
+            crop = frame if file_mode else self._grab_roi_frame(region)
+            if crop is None or crop.size == 0:
+                if i + 1 < consensus_frames:
+                    time.sleep(consensus_delay)
+                continue
 
             processed = self._preprocess_crop(crop)
 
@@ -220,17 +219,16 @@ class ExtractTextAction(Action):
                 avg_conf = float(np.mean([item[2] for item in results]))
 
                 if text and avg_conf >= min_uncertain_thresh:
-                    valid_reads.append(text)
-                    confidences.append(avg_conf)
+                    reads[text].append(avg_conf)
+                    if sum(conf >= verified_thresh for conf in reads[text]) >= required_votes:
+                        verified_text = text
+                        break
 
-            # Early exit if first 2 frames already agree with high confidence
-            if len(valid_reads) >= 2 and valid_reads[0] == valid_reads[1]:
-                break
-
-            time.sleep(consensus_delay)
+            if i + 1 < consensus_frames:
+                time.sleep(consensus_delay)
 
         # Case 1: No consensus reached -> Strictly set UNKNOWN and None (never 0)
-        if not valid_reads:
+        if not reads:
             self.extracted_value = None
             self.observation_status = "UNKNOWN"
             self.confidence = 0.0
@@ -238,41 +236,32 @@ class ExtractTextAction(Action):
                 self.log_compact_event("OCR_UNKNOWN", {"region": region})
             return False
 
-        most_common_text, vote_count = Counter(valid_reads).most_common(1)[0]
-        mean_conf = float(np.mean(confidences))
-
-        # Propagate to legacy GlobalVars if description (Q, A, B, C, D, marchcount) is provided
-        try:
-            gv = getattr(global_vars, "GlobalVars", None)
-            if gv and hasattr(gv, "_instance"):
-                inst = gv()
-                clean_txt = most_common_text.replace(",", "").replace('"', "")
-                if self.description in ("Q", "A", "B", "C", "D"):
-                    setattr(inst, self.description, clean_txt)
-        except Exception:
-            pass
-
-        if vote_count >= required_votes and mean_conf >= verified_thresh:
-            self.extracted_value = most_common_text
+        if verified_text is not None:
+            self.extracted_value = verified_text
             self.observation_status = "VERIFIED"
-            self.confidence = round(mean_conf, 4)
+            verified_confidences = [conf for conf in reads[verified_text] if conf >= verified_thresh]
+            self.confidence = round(float(np.mean(verified_confidences)), 4)
+
+            if self.description in ("Q", "A", "B", "C", "D"):
+                clean_txt = verified_text.replace(",", "").replace('"', "")
+                setattr(global_vars.GlobalVars(), self.description, clean_txt)
 
             # Handle marchcount legacy check
             if self.description == "marchcount":
                 try:
-                    parts = most_common_text.split("/")
-                    if len(parts) >= 2 and int(parts[0]) < int(parts[1]):
-                        return True
+                    active, maximum = (int(part) for part in verified_text.split("/"))
+                    return 0 <= active < maximum
+                except ValueError:
                     return False
-                except Exception:
-                    return True
 
             return True
 
         # Case 2: Uncertain read (0.60 - 0.89 or insufficient votes) -> Flag as UNCERTAIN
+        most_common_text = max(reads, key=lambda text: len(reads[text]))
+        vote_count = len(reads[most_common_text])
         self.extracted_value = None
         self.observation_status = "UNCERTAIN"
-        self.confidence = round(mean_conf, 4)
+        self.confidence = round(float(np.mean(reads[most_common_text])), 4)
         if hasattr(self, "log_compact_event"):
             self.log_compact_event(
                 "OCR_UNCERTAIN",

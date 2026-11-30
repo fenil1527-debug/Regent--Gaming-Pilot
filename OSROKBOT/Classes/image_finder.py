@@ -148,7 +148,7 @@ class ImageFinder:
         return boxes[pick]
 
     def _sample_consensus(
-        self, target_image_path: str, initial_screenshot: Any, win: Any = None
+        self, target_image_path: str, initial_screenshot: Any, win: Any = None, min_matches: int = 1,
     ) -> Tuple[bool, Any, List[Any], int, float, Any, Any]:
         """
         2-of-3 Multi-Frame Temporal Consensus (Part 18, FLAW-11).
@@ -173,17 +173,16 @@ class ImageFinder:
                     cur_screen = None
 
             if cur_screen is None:
-                # If cannot capture subsequent frames, vote based on the initial frame only
-                if frame_idx == 0 and last_match_data is not None and last_match_data[3] >= self.threshold:
-                    return (True, *last_match_data)
-                break
+                if frame_idx + 1 < consensus_frames:
+                    time.sleep(delay_sec)
+                continue
 
             scaling_factor, matches, num_matches, best_val, target_img, screen_cv = self._match_image(
                 target_image_path, cur_screen
             )
             last_match_data = (scaling_factor, matches, num_matches, best_val, target_img, screen_cv)
 
-            if best_val >= self.threshold:
+            if best_val >= self.threshold and num_matches >= min_matches:
                 votes += 1
 
             if votes >= required_votes:
@@ -197,11 +196,13 @@ class ImageFinder:
             last_match_data = ((1.0, 1.0), [], 0, 0.0, None, None)
         return (is_consensus, *last_match_data)
 
-    def find_image(self, target_image_path: str, screenshot: Any) -> bool:
+    def find_image(self, target_image_path: str, screenshot: Any, win: Any = None, min_matches: int = 1) -> bool:
         """
         Checks if template exists in screenshot with multi-frame temporal validation.
         """
-        is_match, _, _, _, best_max_val, _, _ = self._sample_consensus(target_image_path, screenshot)
+        is_match, _, _, _, best_max_val, _, _ = self._sample_consensus(
+            target_image_path, screenshot, win, min_matches,
+        )
         if is_match and best_max_val >= self.threshold:
             print(colored(f"found {target_image_path} {best_max_val:.2f}%", "green"))
             return True

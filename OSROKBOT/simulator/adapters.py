@@ -7,6 +7,7 @@ Translates both live OCR perception feeds and simulator outputs into the unified
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from abc import ABC, abstractmethod
@@ -42,8 +43,12 @@ class ROKLiveAdapter(BaseGameAdapter):
     Enforces Part 12 (Unknown != 0) and Part 76 (Advisory Translation).
     """
 
+    def __init__(self) -> None:
+        self._verified_balances: dict[ResourceType, tuple[int, float]] = {}
+        self._suspect_balances: dict[ResourceType, tuple[int, float]] = {}
+
     def _parse_game_number(self, text: Optional[str]) -> Optional[int]:
-        if not text:
+        if not isinstance(text, str) or not text:
             return None
         clean = text.strip().upper().replace(",", "").replace(" ", "")
         mult = 1.0
@@ -59,11 +64,13 @@ class ROKLiveAdapter(BaseGameAdapter):
 
         try:
             val = float(clean)
-            return int(val * mult)
-        except ValueError:
+            return int(val * mult) if val >= 0 else None
+        except (ValueError, OverflowError):
             return None
 
-    def ingest(self, raw_observations: Dict[str, Any]) -> GameState:
+    def ingest(
+        self, raw_observations: Dict[str, Any], *, expected_spend: dict[ResourceType, int] | None = None,
+    ) -> GameState:
         """
         Parses live perception outputs:
         Expected keys in raw_observations:
@@ -75,7 +82,9 @@ class ROKLiveAdapter(BaseGameAdapter):
           - 'city_level': int
         """
         current_time = time.time()
+        observed_at = time.monotonic()
         resources: Dict[ResourceType, FourTierResourceAccount] = {}
+        conflicts: list[ResourceType] = []
 
         # 1. Parse Resource Telemetry with Strict Part 12 Gating
         res_mapping = {
@@ -88,13 +97,34 @@ class ROKLiveAdapter(BaseGameAdapter):
         for r_type, key in res_mapping.items():
             entry = raw_observations.get(key, {})
             raw_text = entry.get("text", "")
-            conf = float(entry.get("conf", 0.0))
+            try:
+                conf = float(entry.get("conf", 0.0))
+            except (TypeError, ValueError):
+                conf = 0.0
+            if not math.isfinite(conf) or not 0.0 <= conf <= 1.0:
+                conf = 0.0
 
             parsed_val = self._parse_game_number(raw_text)
 
             if parsed_val is not None and conf >= 0.90:
                 status = ObservationStatus.VERIFIED
                 available = parsed_val
+                previous = self._verified_balances.get(r_type)
+                suspect = self._suspect_balances.get(r_type)
+                spend = (expected_spend or {}).get(r_type, 0)
+                if (
+                    previous is not None
+                    and 0 <= observed_at - previous[1] < 1.0
+                    and parsed_val * 2 < previous[0]
+                    and spend != previous[0] - parsed_val
+                    and not (suspect is not None and suspect[0] == parsed_val and suspect[1] < observed_at)
+                ):
+                    status, available = ObservationStatus.UNCERTAIN, None
+                    self._suspect_balances[r_type] = (parsed_val, observed_at)
+                    conflicts.append(r_type)
+                else:
+                    self._verified_balances[r_type] = (parsed_val, observed_at)
+                    self._suspect_balances.pop(r_type, None)
             elif parsed_val is not None and conf >= 0.60:
                 status = ObservationStatus.UNCERTAIN
                 # Enforce Part 12: UNCERTAIN values must NOT corrupt liquid available balance
@@ -112,6 +142,7 @@ class ROKLiveAdapter(BaseGameAdapter):
                 status=status,
                 confidence=round(conf, 4),
                 last_updated=current_time,
+                observed_at_monotonic=observed_at,
             )
 
         # 2. Parse March Counters (e.g., '2/5')
@@ -121,19 +152,25 @@ class ROKLiveAdapter(BaseGameAdapter):
         if isinstance(raw_marches, str):
             match = re.search(r"(\d+)\s*/\s*(\d+)", raw_marches)
             if match:
-                active_marches = int(match.group(1))
-                max_marches = int(match.group(2))
+                active, maximum = (int(value) for value in match.groups())
+                if 0 <= active <= maximum <= 10 and maximum > 0:
+                    active_marches, max_marches = active, maximum
 
         return GameState(
             timestamp=current_time,
+            observed_at_monotonic=observed_at,
             operational_mode="LIVE_ADVISORY_MODE",
             freshness_decay_sec=15.0,
             city_level=raw_observations.get("city_level"),
             active_marches_count=active_marches,
             max_marches_count=max_marches,
             resources=resources,
-            global_status=ObservationStatus.VERIFIED if active_marches is not None else ObservationStatus.UNKNOWN,
+            global_status=(
+                ObservationStatus.UNCERTAIN if conflicts else
+                ObservationStatus.VERIFIED if active_marches is not None else ObservationStatus.UNKNOWN
+            ),
             provenance="OCR_LIVE_INGESTION",
+            observation_conflicts=conflicts,
         )
 
     def translate_action(self, action: SimAction) -> Dict[str, Any]:

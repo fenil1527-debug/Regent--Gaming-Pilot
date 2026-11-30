@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import math
 import time
+from uuid import uuid4
 from typing import Any, Dict, List, Optional, Tuple
 
 from schema.game_state import GameState, ResourceType
@@ -19,7 +20,7 @@ class EpisodicTransition:
     def __init__(
         self,
         transition_id: str,
-        state_features: List[float],
+        state_features: List[Optional[float]],
         action_name: str,
         outcome: str,
         reward: float,
@@ -45,6 +46,8 @@ class HybridRetriever:
     """
 
     def __init__(self, max_buffer_size: int = 1000):
+        if max_buffer_size < 1:
+            raise ValueError("Replay capacity must be positive.")
         self.max_buffer_size = max_buffer_size
 
         # In-memory bounded replay buffer (FLAW-05 memory constraint)
@@ -56,30 +59,22 @@ class HybridRetriever:
         self.rule_index: Dict[str, List[EpisodicTransition]] = collections.defaultdict(list)
 
     @staticmethod
-    def extract_state_vector(state: GameState) -> List[float]:
+    def extract_state_vector(state: GameState) -> List[Optional[float]]:
         """
         Extracts a normalized numerical feature vector representing game state:
           - Food, Wood, Stone, Gold ratios (normalized against reference 100k)
           - City Level (normalized against 25)
           - Active march ratio (active / max)
         """
-        f = (state.get_effective_liquid_resource(ResourceType.FOOD) or 0) / 100_000.0
-        w = (state.get_effective_liquid_resource(ResourceType.WOOD) or 0) / 100_000.0
-        s = (state.get_effective_liquid_resource(ResourceType.STONE) or 0) / 100_000.0
-        g = (state.get_effective_liquid_resource(ResourceType.GOLD) or 0) / 100_000.0
-
-        city_lvl = (state.city_level or 1) / 25.0
-        march_ratio = (
-            (state.active_marches_count or 0) / max(1, state.max_marches_count)
+        balances = (
+            state.get_effective_liquid_resource(kind)
+            for kind in (ResourceType.FOOD, ResourceType.WOOD, ResourceType.STONE, ResourceType.GOLD)
         )
-
         return [
-            min(f, 5.0),
-            min(w, 5.0),
-            min(s, 5.0),
-            min(g, 5.0),
-            min(city_lvl, 1.0),
-            min(march_ratio, 1.0),
+            *(min(value / 100_000.0, 5.0) if value is not None else None for value in balances),
+            min(state.city_level / 25.0, 1.0) if state.city_level is not None else None,
+            min(state.active_marches_count / state.max_marches_count, 1.0)
+            if state.active_marches_count is not None else None,
         ]
 
     def record_transition(
@@ -92,7 +87,7 @@ class HybridRetriever:
         context: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Stores a state-action-outcome transition in the dual-index buffer."""
-        t_id = f"tx_{int(time.time() * 1000)}_{len(self.buffer)}"
+        t_id = f"tx_{uuid4()}"
         vec = self.extract_state_vector(state)
 
         tx = EpisodicTransition(
@@ -106,6 +101,14 @@ class HybridRetriever:
             context=context,
         )
 
+        if len(self.buffer) == self.max_buffer_size:
+            evicted = self.buffer.popleft()
+            if evicted.rule_tag in self.rule_index:
+                matches = self.rule_index[evicted.rule_tag]
+                if matches and matches[0] is evicted:
+                    matches.pop(0)
+                    if not matches:
+                        del self.rule_index[evicted.rule_tag]
         self.buffer.append(tx)
         if rule_tag:
             self.rule_index[rule_tag].append(tx)
@@ -116,13 +119,14 @@ class HybridRetriever:
         return t_id
 
     @staticmethod
-    def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
-        dot = sum(a * b for a, b in zip(vec_a, vec_b))
-        norm_a = math.sqrt(sum(a * a for a in vec_a))
-        norm_b = math.sqrt(sum(b * b for b in vec_b))
+    def _cosine_similarity(vec_a: List[Optional[float]], vec_b: List[Optional[float]]) -> float:
+        observed = [(a, b) for a, b in zip(vec_a, vec_b) if a is not None and b is not None]
+        dot = sum(a * b for a, b in observed)
+        norm_a = math.sqrt(sum(a * a for a, _ in observed))
+        norm_b = math.sqrt(sum(b * b for _, b in observed))
         if norm_a == 0.0 or norm_b == 0.0:
             return 0.0
-        return max(0.0, min(1.0, dot / (norm_a * norm_b)))
+        return max(0.0, min(1.0, dot / (norm_a * norm_b))) * len(observed) / len(vec_a)
 
     def query_by_similarity(
         self, query_state: GameState, top_k: int = 3
@@ -131,7 +135,7 @@ class HybridRetriever:
         Finds the top-K most similar historical transitions using cosine similarity.
         Returns list of (transition, similarity_score).
         """
-        if not self.buffer:
+        if top_k <= 0 or not self.buffer:
             return []
 
         query_vec = self.extract_state_vector(query_state)
@@ -146,8 +150,7 @@ class HybridRetriever:
 
     def query_by_rule(self, rule_tag: str, limit: int = 5) -> List[EpisodicTransition]:
         """Queries historical transitions matching a deterministic heuristic rule tag."""
-        matches = self.rule_index.get(rule_tag, [])
-        return matches[-limit:] if len(matches) > limit else matches
+        return self.rule_index.get(rule_tag, [])[-limit:] if limit > 0 else []
 
     def hybrid_retrieve(
         self,

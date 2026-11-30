@@ -1,8 +1,6 @@
 # gaming-agent-lab/OSROKBOT/main.py
 import os
 import sys
-import yaml
-import cv2
 
 try:
     import psutil
@@ -10,12 +8,9 @@ try:
 except ImportError:
     PSUTIL_AVAILABLE = False
 
-from perception.window_capture import WindowCapture
-from perception.preprocessor import preprocess_game_ui_crop
-from perception.ocr_engine import ConfidenceGatedOCR
-
-
 def load_yaml(path: str) -> dict:
+    import yaml
+
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
@@ -23,6 +18,8 @@ def load_yaml(path: str) -> dict:
 def verify_mode_and_safety(runtime_cfg: dict) -> str:
     """Step 1 Architecture Guard: Enforces SIM_MODE vs. LIVE_ADVISORY_MODE (Part 76)."""
     mode = runtime_cfg["system"]["operating_mode"]
+    if mode not in {"SIM_MODE", "LIVE_ADVISORY_MODE"}:
+        raise ValueError(f"Unsupported operating mode: {mode}")
     allow_live_input = runtime_cfg["safety_gates"]["allow_input_automation_in_live_mode"]
 
     if mode == "LIVE_ADVISORY_MODE" and allow_live_input:
@@ -42,11 +39,17 @@ def verify_mode_and_safety(runtime_cfg: dict) -> str:
 
 def run_single_image_test(image_path: str, runtime_cfg: dict, roi_cfg: dict) -> None:
     """Replaces Section 1.5 analyze_screen.py with the new 4-stage pipeline."""
+    import cv2
+    from perception.window_capture import WindowCapture
+    from perception.preprocessor import preprocess_game_ui_crop
+    from perception.ocr_engine import ConfidenceGatedOCR
+
     if not os.path.exists(image_path):
-        print(f"[ERROR] Image not found: {image_path}")
-        return
+        raise SystemExit(f"Image not found: {image_path}")
 
     frame = cv2.imread(image_path)
+    if frame is None:
+        raise SystemExit(f"Could not read image: {image_path}")
     rois = roi_cfg["games"]["Test_Screenshot"]["rois"]
     crops = WindowCapture.slice_relative_rois(frame, rois)
 
@@ -65,6 +68,13 @@ def run_single_image_test(image_path: str, runtime_cfg: dict, roi_cfg: dict) -> 
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "benchmark":
+        from evaluation.benchmark_runner import main
+
+        del sys.argv[1]
+        main()
+        raise SystemExit(0)
+
     base_dir = os.path.dirname(os.path.abspath(__file__))
     config_dir = os.path.join(base_dir, "config")
     runtime_config = load_yaml(os.path.join(config_dir, "runtime_mode.yaml"))
