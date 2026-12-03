@@ -31,6 +31,12 @@ class VerifiedRules:
     def __init__(self) -> None:
         self._evidence: dict[Prerequisite, PrerequisiteEvidence] = {}
 
+    def evidence_items(self):
+        return self._evidence.items()
+
+    def restore_evidence(self, rule, events, contradicted):
+        self._evidence[rule] = PrerequisiteEvidence(set(events), contradicted)
+
     def record_evidence(
         self,
         prerequisite: Prerequisite,

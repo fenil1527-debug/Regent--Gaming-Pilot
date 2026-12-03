@@ -29,6 +29,8 @@ debug_perception/
 screenshot_processed.png
 *.log
 *.jsonl
+*.jsonl.old
 compact_events.jsonl
 
 # Large media files (if needed, keep tracking media icons/readmes)
+.regent-sessions/

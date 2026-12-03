@@ -1,0 +1,10 @@
+{
+  "adapter": {"kind": "native", "game": "CartPole-v1", "reward": "environment"},
+  "reference_policy": "rl.cartpole:reference",
+  "max_episode_steps": 500,
+  "train_seed": 17,
+  "evaluation_seeds": [1000011, 1000017, 1000031, 1000059, 1000083, 1000107],
+  "minimum_reference_advantage": 20,
+  "rollout_steps": 256,
+  "checkpoint_steps": 2048
+}

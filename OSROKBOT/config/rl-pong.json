@@ -1,0 +1,9 @@
+{
+  "adapter": {"kind": "native", "game": "ale_py:ALE/Pong-v5", "reward": "environment", "preprocessing": "atari"},
+  "reference_policy": "rl.pong:track_ball",
+  "max_episode_steps": 12000,
+  "train_seed": 17,
+  "evaluation_seeds": [1000011, 1000017, 1000031, 1000059],
+  "rollout_steps": 128,
+  "checkpoint_steps": 8192
+}

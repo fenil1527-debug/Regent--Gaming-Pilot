@@ -114,6 +114,96 @@ class WindowCapture:
         return self.slice_relative_rois(cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR), roi_map)
 
     @staticmethod
+    def named_client(title: str) -> tuple[int, int, int]:
+        if platform.system() != "Windows":
+            raise RuntimeError("Named game window capture requires Windows.")
+        enable_windows_dpi_awareness()
+        ui = ctypes.windll.user32
+        ui.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+        ui.FindWindowW.restype = wintypes.HWND
+        ui.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        ui.IsIconic.argtypes = ui.IsWindowVisible.argtypes = (wintypes.HWND,)
+        hwnd = ui.FindWindowW(None, title)
+        size = wintypes.RECT()
+        if (not hwnd or ui.IsIconic(hwnd) or not ui.IsWindowVisible(hwnd)
+                or not ui.GetClientRect(hwnd, ctypes.byref(size)) or min(size.right, size.bottom) <= 0):
+            raise RuntimeError(f'Open or restore the "{title}" window and retry.')
+        return hwnd, size.right, size.bottom
+
+    @classmethod
+    def sample_graphics_rois(cls, title, client, roi_map):
+        """Sample three distinct compositor frames from this HWND, including when occluded."""
+        from threading import Event
+        from windows_capture import WindowsCapture
+
+        hwnd, width, height = client
+        completed = Event()
+        frames = []
+        errors = []
+        capture = WindowsCapture(window_hwnd=hwnd, cursor_capture=False)
+
+        @capture.event
+        def on_frame_arrived(frame, control):
+            try:
+                if cls.named_client(title) != client:
+                    raise RuntimeError("Game window changed during capture.")
+                pixels = frame.frame_buffer
+                if (frame.width, frame.height) != (width, height):
+                    # WGC includes the title bar and visible frame in windowed mode.
+                    bounds, origin = wintypes.RECT(), wintypes.POINT()
+                    handle = wintypes.HWND(hwnd)
+                    result = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                        handle, 9, ctypes.byref(bounds), ctypes.sizeof(bounds)
+                    )
+                    if (result or not ctypes.windll.user32.ClientToScreen(handle, ctypes.byref(origin))
+                            or (bounds.right - bounds.left, bounds.bottom - bounds.top) != (frame.width, frame.height)):
+                        raise RuntimeError("Waiting for stable game window dimensions.")
+                    x, y = origin.x - bounds.left, origin.y - bounds.top
+                    if x < 0 or y < 0 or x + width > frame.width or y + height > frame.height:
+                        raise RuntimeError("Game client falls outside the captured window.")
+                    pixels = pixels[y:y + height, x:x + width]
+                # Copy only the requested client regions before the native frame is released.
+                frames.append(cls.slice_relative_rois(pixels[:, :, :3], roi_map))
+            except Exception as exc:
+                errors.append(exc)
+            if len(frames) >= 3 or errors:
+                control.stop()
+                completed.set()
+
+        @capture.event
+        def on_closed():
+            completed.set()
+
+        session = capture.start_free_threaded()
+        if not completed.wait(4):
+            session.stop()
+            raise RuntimeError("Timed out waiting for game frames. Restore the game window.")
+        session.wait()
+        if errors:
+            raise RuntimeError(str(errors[0])) from errors[0]
+        if len(frames) != 3 or cls.named_client(title) != client:
+            raise RuntimeError("Game window changed before all three frames arrived.")
+        return frames
+
+    @classmethod
+    def grab_named_rois(cls, title: str, client: tuple[int, int, int], roi_map: dict) -> dict[str, np.ndarray]:
+        from PIL import ImageGrab
+
+        if cls.named_client(title) != client:
+            raise RuntimeError("Game window changed before capture. Retry the reading.")
+        hwnd, width, height = client
+        try:
+            with ImageGrab.grab(window=hwnd) as image:
+                if image.size != (width, height) or cls.named_client(title) != client:
+                    raise RuntimeError("Game client dimensions changed or did not match the captured image.")
+                frame = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+        except TypeError as exc:
+            raise RuntimeError("Named window capture requires Pillow 11.2.1 or newer. Rerun setup.ps1.") from exc
+        except OSError as exc:
+            raise RuntimeError(f"Windows could not capture the game window: {exc}") from exc
+        return cls.slice_relative_rois(frame, roi_map)
+
+    @staticmethod
     def slice_relative_rois(
         frame: Optional[np.ndarray], roi_map: Dict[str, Union[List[float], Tuple[float, ...]]]
     ) -> Dict[str, np.ndarray]:

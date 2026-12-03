@@ -10,6 +10,7 @@ from learning.replay_memory import ReplayMemory, TrajectoryQuality, Transition
 from learning.verified_rules import VerifiedRules
 from schema.game_state import GameState, MarchStatus, ObservationStatus, ResourceType, TileType
 from simulator.engine import TRAINING_BATCH, TRAINING_COST, UPGRADE_COST, FailureKind, SimAction, SimActionType
+from simulator.event_budget import BudgetLesson, choose_budget_action
 
 
 class Policy(str, Enum):
@@ -71,6 +72,16 @@ class StrategyPolicy:
         self.q: dict[tuple, dict[str, float]] = defaultdict(dict)
         self.failure_counts: Counter = Counter()
         self.training_episodes = 0
+        self.budget_lessons: list[BudgetLesson] = []
+
+    def budget_action(self, scenario, *, memory=True):
+        return choose_budget_action(scenario, self.budget_lessons if memory else ())
+
+    def observe_budget(self, scenario, outcome):
+        lesson = BudgetLesson.verify(scenario, outcome)
+        if lesson is not None and lesson not in self.budget_lessons:
+            self.budget_lessons.append(lesson)
+        return lesson
 
     @property
     def learns(self) -> bool:

@@ -68,6 +68,43 @@ def run_single_image_test(image_path: str, runtime_cfg: dict, roi_cfg: dict) -> 
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["self-play"]:
+        from self_play import main
+
+        main(sys.argv[2:])
+        raise SystemExit(0)
+    if sys.argv[1:2] == ["memory-proof"]:
+        from evaluation.memory_proof import main
+
+        main(sys.argv[2:])
+        raise SystemExit(0)
+    if sys.argv[1:2] == ["rl"]:
+        try:
+            from rl.runner import main
+            main(sys.argv[2:])
+        except ModuleNotFoundError as exc:
+            if exc.name == "ale_py":
+                raise SystemExit("Install OSROKBOT/requirements-atari.txt in the Regent environment for Pong.") from exc
+            if exc.name in {"gymnasium", "torch", "stable_baselines3", "pygame", "filelock", "PIL", "pydantic"}:
+                raise SystemExit("Install OSROKBOT/requirements-rl.txt in the Regent environment first.") from exc
+            raise
+        raise SystemExit(0)
+    if sys.argv[1:2] == ["openttd"]:
+        from openttd_demo import main
+
+        main(sys.argv[2:])
+        raise SystemExit(0)
+    if sys.argv[1:2] == ["companion"]:
+        from companion import main
+
+        main(sys.argv[2:])
+        raise SystemExit(0)
+    if sys.argv[1:2] == ["autoplay"]:
+        from autoplay import main
+
+        main(sys.argv[2:])
+        raise SystemExit(0)
+
     if len(sys.argv) > 1 and sys.argv[1] == "benchmark":
         from evaluation.benchmark_runner import main
 

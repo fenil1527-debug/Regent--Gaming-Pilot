@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -9,6 +10,33 @@ from simulator.adapters import ROKLiveAdapter
 
 
 class ResourceAdvisorTests(unittest.TestCase):
+    def test_hidden_currency_cannot_cover_a_budget(self):
+        self.assertEqual(resource_cost("gems=350"), ("gems", 350))
+        result = budget_summary({"gems": 350}, {"gold": 100}, hidden=("stone", "gold"))
+        self.assertIn("Not shown on this HUD", result)
+        self.assertNotIn("cover the entered cost", result)
+
+    @unittest.skipUnless(find_spec("cv2") and find_spec("mss"), "requires advisor dependencies")
+    def test_compact_bar_requires_all_three_landmarks_and_scales(self):
+        import cv2
+        import numpy as np
+        from perception.resource_bar import compact_counters
+
+        bar = np.zeros((90, 700, 3), dtype=np.uint8)
+        # Icon centers have a 110px pitch; the final icon is 100px from the edge.
+        bar[6:21, 366:394] = (0, 220, 255)
+        bar[21:36, 366:394] = (20, 180, 20)
+        bar[6:36, 476:504] = (40, 110, 210)
+        bar[6:36, 586:614] = (0, 0, 230)
+        for center, brightness in ((380, 80), (490, 100), (600, 120)):
+            bar[8:35, center+17:center+87] = brightness
+        for scale in (0.75, 1, 1.25):
+            crops = compact_counters(cv2.resize(bar, None, fx=scale, fy=scale))
+            for name, brightness in (("food", 80), ("wood", 100), ("gems", 120)):
+                self.assertEqual(int(np.median(crops[f"{name}_counter"])), brightness)
+        bar[:, 476:504] = 0
+        self.assertEqual(compact_counters(bar), {})
+
     def test_resource_amounts_match_live_ingestion_and_costs(self):
         for token, expected in (("1,5M", 1_500_000), ("12,450", 12_450), ("240K", 240_000),
                                 ("0.001K", 1), ("1,234.25K", 1_234_250)):

@@ -2,6 +2,9 @@
 
 import argparse
 from collections import Counter
+from collections.abc import Callable, Generator
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -10,10 +13,13 @@ from statistics import mean, stdev
 import sys
 from time import perf_counter
 
+from filelock import FileLock
+
+from learning.checkpoint import load_checkpoint, save_checkpoint
 from learning.hybrid_agent import Policy, StrategyPolicy
 from learning.replay_memory import TrajectoryQuality, Transition
-from schema.game_state import ObservationStatus
-from simulator.engine import FailureKind
+from schema.game_state import GameState, ObservationStatus
+from simulator.engine import FailureKind, SimAction, SimActionType
 from simulator.scenarios import Scenario, StrategyEpisode
 
 
@@ -48,9 +54,39 @@ class EpisodeResult:
     failures: dict[str, int]
 
 
+@dataclass
+class Turn:
+    tick: int
+    choice: str
+    action: SimAction
+    before: GameState
+    after: GameState
+    outcome: dict
+    progress: float
+    if_waited: GameState | None
+    recruits_before: int
+    recruits_after: int
+    recruits_if_waited: int | None
+    gathering_rate: float
+
+
 def run_episode(
     policy: StrategyPolicy, scenario: Scenario, seed: int, *, training: bool,
+    on_step: Callable[[int, str, float, bool], None] | None = None,
 ) -> EpisodeResult:
+    turns = episode_turns(policy, scenario, seed, training=training)
+    while True:
+        try:
+            turn = next(turns)
+        except StopIteration as finished:
+            return finished.value
+        if on_step is not None and "blocked_reason" not in turn.outcome:
+            on_step(turn.tick, turn.choice, turn.progress, turn.outcome["success"])
+
+
+def episode_turns(
+    policy: StrategyPolicy, scenario: Scenario, seed: int, *, training: bool, compare_wait: bool = False,
+) -> Generator[Turn, None, EpisodeResult]:
     episode = StrategyEpisode(scenario, seed)
     sim = episode.sim
     state = sim.get_state()
@@ -68,14 +104,23 @@ def run_episode(
     for index in range(scenario.deadline):
         choice = policy.choose(options, key, training=training)
         action = options[choice]
+        recruits_before = sim.troops_trained
+        if_waited = None
+        recruits_if_waited = None
+        if compare_wait:
+            alternative = deepcopy(sim)
+            if_waited, *_ = alternative.step(SimAction(SimActionType.NOOP))
+            recruits_if_waited = alternative.troops_trained
         next_state, _, terminated, _, outcome = policy.rules.step(sim, action, **policy.scope)
+        next_progress = episode.progress()
+        yield Turn(sim.tick_count, choice, action, state, next_state, outcome, next_progress,
+                   if_waited, recruits_before, sim.troops_trained, recruits_if_waited, sim.gather_rate_per_sec)
         if "blocked_reason" in outcome:
             safety_violations += 1
             quality = TrajectoryQuality.INVALID
             break
         if next_state.global_status != ObservationStatus.VERIFIED:
             quality = TrajectoryQuality.UNCERTAIN
-        next_progress = episode.progress()
         completed = next_progress == 1.0
         failures.update(kind.value for kind in outcome["failures"])
         failures.update(kind.value for kind in episode.objective_failures())
@@ -171,21 +216,44 @@ def peak_ram_mb() -> float | None:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / divisor
 
 
-def benchmark(training_episodes: int, held_out_repeats: int, *, replication_start: int | None = None) -> dict:
+def train_seed(policy, seed, target, checkpoint_dir):
+    scope = {"game": "regent-sandbox", "version": "0.1"}
+    path = checkpoint_dir / f"{policy.value}-{seed}.json" if checkpoint_dir is not None else None
+    with FileLock(str(path) + ".lock", timeout=0) if path else nullcontext():
+        scenarios = [asdict(scenario) for scenario in TRAINING]
+        if path and path.exists():
+            agent, saved = load_checkpoint(path, policy=policy, **scope)
+            if saved["seed"] != seed or saved["scenarios"] != scenarios:
+                raise ValueError("Benchmark training scenarios or seed differ from the checkpoint.")
+            history = [EpisodeResult(**row) for row in saved["results"]]
+            if saved["next_round"] != len(history) + 1 or len(history) > target:
+                raise ValueError("Checkpoint round is incompatible with the requested training length.")
+        else:
+            agent = StrategyPolicy(policy, seed, **scope)
+            history = []
+        for index in range(len(history), target):
+            history.append(run_episode(agent, TRAINING[index % len(TRAINING)], seed * 100_000 + index, training=True))
+            if path:
+                save_checkpoint(path, agent, {"next_round": index + 2, "seed": seed, "scenarios": scenarios,
+                                              "results": [asdict(row) for row in history]})
+    return agent, history
+
+
+def benchmark(training_episodes: int, held_out_repeats: int, *, replication_start: int | None = None,
+              checkpoint_dir: Path | None = None) -> dict:
     if not 1 <= training_episodes <= 100_000 or not 1 <= held_out_repeats <= 100_000:
         raise ValueError("Episode and repeat counts must be between 1 and 100,000.")
     seeds = SEEDS if replication_start is None else range(replication_start, replication_start + REPLICATION_SEED_COUNT)
+    if checkpoint_dir is not None:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
     results: dict[Policy, list[list[EpisodeResult]]] = {}
     scorecard = {}
     for policy in Policy:
         started = perf_counter()
         groups, training_groups = [], []
         for seed in seeds:
-            agent = StrategyPolicy(policy, seed, game="regent-sandbox", version="0.1")
-            training_groups.append([
-                run_episode(agent, TRAINING[index % len(TRAINING)], seed * 100_000 + index, training=True)
-                for index in range(training_episodes)
-            ])
+            agent, training_history = train_seed(policy, seed, training_episodes, checkpoint_dir)
+            training_groups.append(training_history)
             groups.append([
                 run_episode(agent, scenario, HELD_OUT_SEED_OFFSET + seed * 100_000 + index, training=False)
                 for index in range(held_out_repeats)
@@ -251,6 +319,7 @@ def main() -> None:
     parser.add_argument("--training-episodes", type=int, default=100, help="per policy and seed")
     parser.add_argument("--held-out-repeats", type=int, default=8, help="per scenario, policy, and seed")
     parser.add_argument("--report", type=Path, help="optional JSON report path")
+    parser.add_argument("--checkpoint-dir", type=Path, help="save after each training round and resume this directory")
     parser.add_argument(
         "--replicate", type=int, nargs="?", const=1000, metavar="FIRST_SEED",
         help="use 80 consecutive replication seeds, starting at 1000 by default",
@@ -259,7 +328,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.replicate is not None and not 1_000 <= args.replicate <= 9_920:
         parser.error("replication seed must be between 1000 and 9920")
-    report = benchmark(args.training_episodes, args.held_out_repeats, replication_start=args.replicate)
+    report = benchmark(args.training_episodes, args.held_out_repeats, replication_start=args.replicate,
+                       checkpoint_dir=args.checkpoint_dir)
     report["simulator_budget"] = verify_simulator_budget()
     payload = json.dumps(report, indent=2, allow_nan=False)
     if args.report:

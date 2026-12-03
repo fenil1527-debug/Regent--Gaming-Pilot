@@ -1,5 +1,8 @@
 -r requirements-headless.txt
-opencv-python-headless>=4.8,<6
+opencv-python-headless>=4.8,<6; sys_platform != "win32" or platform_machine != "AMD64"
+opencv-python>=4.8,<6; sys_platform == "win32" and platform_machine == "AMD64"
+windows-capture>=2.0.1,<3; sys_platform == "win32" and platform_machine == "AMD64"
 mss>=9,<11
 PyYAML>=6,<7
 pytesseract>=0.3.10,<0.4
+Pillow>=11.2.1

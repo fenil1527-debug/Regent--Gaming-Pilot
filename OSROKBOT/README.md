@@ -3,15 +3,20 @@
 
 ## Check a Rise of Kingdoms resource budget
 
-From `OSROKBOT`, install Tesseract on the machine and the Python dependencies below. Regent reads the food, wood, stone, and gold counters using the positions in `config/roi_maps.yaml`.
+From `OSROKBOT`, install Tesseract on the machine and the Python dependencies below. Regent recognizes the compact Stone Age HUD by the corn, log, and gem icons. It locates the three adjacent numbers and reports food, wood, and gems. Stone and gold are marked as hidden on this layout. For another HUD, calibrate the four resource rectangles in `config/roi_maps.yaml` and pass `--layout configured`.
 
 ```powershell
-python -m pip install -r requirements-headless.txt opencv-python mss PyYAML pytesseract
+python -m pip install -r requirements-advisor.txt
 python main.py advise --image city.png --need food=15K --need wood=1.5K
-python main.py advise --window --need gold=250K
+python main.py advise --window --need wood=2K --diagnose
+python main.py advise --named-window --need wood=2K
 ```
 
 Use a screenshot of the entire game client area with the resource bar visible. For window capture on Windows, bring the game window named in `config/runtime_mode.yaml` to the foreground within ten seconds and keep the counters unobstructed. Regent takes three samples and uses a balance when two verified readings agree. The command prints the displayed balances and any shortages, then exits. Omit `--need` to read the counters alone. Balances abbreviated in the HUD have the same precision as the displayed text.
+
+With `--named-window`, the game can stay behind another app. Keep the game restored with the city resource bar visible inside its window. Add `--diagnose` to see the text, confidence, and verification status for each counter in each frame.
+
+Add `--watch` to open the desktop companion and compare each reading with its captured resource bar. When Windows supplies blank pixels for the restored window, the x64 Windows setup also supports capture through the compositor.
 
 ## Regent Phase 1 simulator
 
