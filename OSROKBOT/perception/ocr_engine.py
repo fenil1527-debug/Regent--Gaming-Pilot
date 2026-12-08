@@ -140,8 +140,11 @@ class ConfidenceGatedOCR:
         n_boxes = len(data.get("text", []))
         for i in range(n_boxes):
             word = data["text"][i].strip()
-            conf = float(data["conf"][i])
-            if conf > 0 and word:
+            if word:
+                try:
+                    conf = float(data["conf"][i])
+                except (ValueError, TypeError, IndexError, KeyError):
+                    conf = 0.0
                 # Normalize tesseract confidence [0..100] to [0.0..1.0] to match EasyOCR
                 norm_conf = conf / 100.0
                 results.append((None, word, norm_conf))
@@ -186,9 +189,12 @@ class ConfidenceGatedOCR:
             )
 
         # Every token contributes digits or a multiplier to the final amount.
-        combined_text = "".join([str(item[1]).strip() for item in results])
-        confidences = [float(item[2]) for item in results if len(item) > 2]
-        confidence = min(confidences) if confidences and all(0 <= c <= 1 for c in confidences) else 0.0
+        try:
+            combined_text = "".join(str(item[1]).strip() for item in results)
+            confidences = [float(item[2]) for item in results]
+        except (IndexError, TypeError, ValueError):
+            return ObservationResult(roi_name, "", None, 0.0, "UNKNOWN", now)
+        confidence = min(confidences) if all(0 <= c <= 1 for c in confidences) else 0.0
 
         parsed_val = self._parse_game_number(combined_text)
 
