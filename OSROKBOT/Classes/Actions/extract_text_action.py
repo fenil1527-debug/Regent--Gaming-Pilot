@@ -1,6 +1,7 @@
 # OSROKBOT/Classes/Actions/extract_text_action.py
 import os
 import time
+import threading
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -85,6 +86,7 @@ class PytesseractReaderAdapter:
 
 # Shared singleton OCR reader to avoid GPU/VRAM handle leaks (FLAW-105 & FLAW-05)
 _SHARED_OCR_READER = None
+_READER_LOCK = threading.Lock()
 
 
 def get_shared_ocr_reader():
@@ -93,25 +95,26 @@ def get_shared_ocr_reader():
     Prefers EasyOCR (GPU/CPU) if installed; seamlessly falls back to PyTesseract.
     """
     global _SHARED_OCR_READER
-    if _SHARED_OCR_READER is not None:
-        return _SHARED_OCR_READER
-
-    if EASYOCR_AVAILABLE and easyocr is not None:
-        try:
-            _SHARED_OCR_READER = easyocr.Reader(["en"], gpu=True, verbose=False)
+    with _READER_LOCK:
+        if _SHARED_OCR_READER is not None:
             return _SHARED_OCR_READER
-        except Exception as exc:
+
+        if EASYOCR_AVAILABLE and easyocr is not None:
             try:
-                _SHARED_OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
+                _SHARED_OCR_READER = easyocr.Reader(["en"], gpu=True, verbose=False)
                 return _SHARED_OCR_READER
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    _SHARED_OCR_READER = easyocr.Reader(["en"], gpu=False, verbose=False)
+                    return _SHARED_OCR_READER
+                except Exception:
+                    pass
 
-    if PYTESSERACT_AVAILABLE:
-        _SHARED_OCR_READER = PytesseractReaderAdapter()
-        return _SHARED_OCR_READER
+        if PYTESSERACT_AVAILABLE:
+            _SHARED_OCR_READER = PytesseractReaderAdapter()
+            return _SHARED_OCR_READER
 
-    raise RuntimeError("No OCR engine available. Install 'pytesseract' or 'easyocr'.")
+        raise RuntimeError("No OCR engine available. Install 'pytesseract' or 'easyocr'.")
 
 
 class ExtractTextAction(Action):
