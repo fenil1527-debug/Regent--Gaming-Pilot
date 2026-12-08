@@ -24,3 +24,16 @@ class WorkerTests(TestCase):
             bot.run([machine])
         machine.execute.assert_called_once()
         wait.assert_called_once_with(1)
+
+    def test_stop_between_start_and_worker_entry_is_preserved(self):
+        module = load_worker()
+        bot = module.OSROKBOT("sim")
+        machine = Mock()
+        with patch.object(module.threading, "Thread") as thread:
+            bot.start([machine])
+            bot.stop()
+            bot.start([machine])
+            thread.assert_called_once()
+        bot.run([machine])
+        machine.execute.assert_not_called()
+        self.assertTrue(bot.all_threads_joined)

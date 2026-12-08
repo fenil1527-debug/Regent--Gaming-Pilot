@@ -18,8 +18,6 @@ class OSROKBOT:
         self.all_threads_joined = True  # New flag
 
     def run(self, state_machines):
-        self.stop_event.clear()  # Clear the stop event here
-        self.all_threads_joined = False  # Set the flag to False since threads are going to run
 
         def run_single_machine(machine):
             while not self.stop_event.is_set():
@@ -44,7 +42,9 @@ class OSROKBOT:
         if self.is_running or not self.all_threads_joined:  # Check if it is already running or old threads haven't stopped
             return
 
-        self.is_running = True  # Set to True when starting
+        self.stop_event.clear()
+        self.all_threads_joined = False
+        self.is_running = True
         threading.Thread(target=self.run, args=(steps,)).start()
 
     def stop(self):
