@@ -112,18 +112,12 @@ class StateMachine:
             window_ok = True
         elif wh is not None and hasattr(wh, "get_window"):
             try:
-                win = wh.get_window("Rise of Kingdoms")
-                if win is not None:
-                    window_ok = True
-                    try:
-                        wh.activate_window("Rise of Kingdoms")
-                    except Exception:
-                        pass
+                window_ok = wh.get_window("Rise of Kingdoms") is not None
             except Exception:
                 window_ok = False
-        else:
-            window_ok = True
 
+        if self._get_op_state() in ("PAUSED", "SAFE_STOPPED", "TERMINATED"):
+            return False
         if window_ok and self.recovery_attempts <= max_recovery:
             self._set_op_state("RUNNING")
             self.recovery_attempts = 0
