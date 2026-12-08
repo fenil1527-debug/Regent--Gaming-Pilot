@@ -23,11 +23,11 @@ class OSROKBOT:
 
         def run_single_machine(machine):
             while not self.stop_event.is_set():
-                if self.pause_event.is_set():
-                    time.sleep(self.delay)  # Sleep a little to reduce CPU usage
-                    continue
-                if machine.execute():
-                    time.sleep(self.delay)
+                if not self.pause_event.is_set():
+                    if machine.current_state is None or machine._get_op_state() in ("SAFE_STOPPED", "TERMINATED"):
+                        break
+                    machine.execute()
+                self.stop_event.wait(max(self.delay, 0.01))
 
         threads = [threading.Thread(target=run_single_machine, args=(machine,)) for machine in state_machines]
         
