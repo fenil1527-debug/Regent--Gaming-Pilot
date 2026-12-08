@@ -11,13 +11,13 @@ class ConditionalAction(Action):
     def execute(self):
         for _ in range(self.retry_times + 1):  # the +1 allows for the first run + retry_times
             for action in self.primary_actions:
-                if action.execute():
+                if action.execute_safely():
                     for subsequent_action in self.primary_subsequent_actions:
-                        if not subsequent_action.execute():
+                        if not subsequent_action.execute_safely():
                             return False  # handle failure of subsequent action
                     return True
 
             for action in self.alternative_subsequent_actions:
-                if not action.execute():
+                if not action.execute_safely():
                     return False  # handle failure of subsequent action
         return False  # if we've exhausted retries and still failed, return False

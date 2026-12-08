@@ -50,13 +50,13 @@ class ChatGPTAction(Action):
             with open('roklyceum.csv', mode='a', newline='', encoding='utf-8') as file:
                 writer = csv.writer(file)
                 time.sleep(.5)
-                if CheckColorAction(40,48).execute():
+                if CheckColorAction(40,48).execute_safely():
                     writer.writerow([GlobalVars().Q, GlobalVars().A])
-                elif CheckColorAction(60,50).execute():
+                elif CheckColorAction(60,50).execute_safely():
                     writer.writerow([GlobalVars().Q, GlobalVars().B])
-                elif CheckColorAction(40,58).execute():
+                elif CheckColorAction(40,58).execute_safely():
                     writer.writerow([GlobalVars().Q, GlobalVars().C])
-                elif CheckColorAction(60,58).execute():
+                elif CheckColorAction(60,58).execute_safely():
                     writer.writerow([GlobalVars().Q, GlobalVars().D])
 
 
@@ -89,29 +89,29 @@ class ChatGPTAction(Action):
         # Switch case for reply A, B, C, D, or E
         if not self.midterm:
             if function_response == "A":
-                ManualClickAction(40,48).execute()
+                ManualClickAction(40,48).execute_safely()
             elif function_response == "B":
-                ManualClickAction(60,50).execute()
+                ManualClickAction(60,50).execute_safely()
             elif function_response == "C":
-                ManualClickAction(40,58).execute()
+                ManualClickAction(40,58).execute_safely()
             elif function_response == "D":
-                ManualClickAction(60,58).execute()
+                ManualClickAction(60,58).execute_safely()
             else:
                 print("")
             self.checkCorrect()
             
         else:
             if function_response == "A":
-                ManualMoveAction(37,55).execute()
+                ManualMoveAction(37,55).execute_safely()
                 print("------A---")
             elif function_response == "B":
-                ManualMoveAction(60,55).execute()
+                ManualMoveAction(60,55).execute_safely()
                 print("------B---")
             elif function_response == "C":
-                ManualMoveAction(37,63).execute()
+                ManualMoveAction(37,63).execute_safely()
                 print("------C---")
             elif function_response == "D":
-                ManualMoveAction(60,63).execute()
+                ManualMoveAction(60,63).execute_safely()
                 print("------D---")
                     
 

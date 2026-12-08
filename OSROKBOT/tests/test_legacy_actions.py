@@ -18,3 +18,11 @@ class LegacyActionTests(unittest.TestCase):
         with patch.object(global_vars, "OPERATING_MODE", "LIVE_ADVISORY_MODE"), patch("builtins.open", unittest.mock.mock_open()):
             self.assertTrue(action.execute_safely(emitter))
         self.assertIn("ManualClickAction", emitter.emit_log.call_args.args[0])
+
+    def test_input_macros_and_subclasses_obey_live_advisory(self):
+        for name in ("FindMarauderAction", "FindGemAction", "LyceumAction", "ChatGPTAction"):
+            macro = type(name, (Action,), {"execute": Mock(side_effect=AssertionError("input dispatched"))})
+            child = type("Specialized", (macro,), {})()
+            with self.subTest(name=name), patch.object(child, "log_compact_event"):
+                self.assertTrue(child.execute_safely(Mock()))
+                child.execute.assert_not_called()

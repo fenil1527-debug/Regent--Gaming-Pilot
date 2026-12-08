@@ -21,6 +21,10 @@ class Action(ABC):
     # Actions that inject mouse/keyboard input into the game window
     INPUT_ACTIONS = {
         "FindAndClickImageAction",
+        "FindMarauderAction",
+        "FindGemAction",
+        "LyceumAction",
+        "ChatGPTAction",
         "ManualClickAction",
         "ManualMoveAction",
         "ManualScrollAction",
@@ -49,7 +53,7 @@ class Action(ABC):
         self.retard = 0
 
     def is_input_action(self) -> bool:
-        return self.__class__.__name__ in self.INPUT_ACTIONS
+        return any(cls.__name__ in self.INPUT_ACTIONS for cls in type(self).__mro__)
 
     @staticmethod
     def set_operational_state(requested_state: str) -> str:

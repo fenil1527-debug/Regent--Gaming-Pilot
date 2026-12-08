@@ -80,20 +80,20 @@ class LyceumAction(Action):
             # Switch case for reply A, B, C, D, or E
             if not self.midterm:
                 if option_index == 0:
-                    ManualClickAction(40,48).execute()
+                    ManualClickAction(40,48).execute_safely()
                 elif option_index == 1:
-                    ManualClickAction(60,50).execute()
+                    ManualClickAction(60,50).execute_safely()
                 elif option_index == 2:
-                    ManualClickAction(40,58).execute()
+                    ManualClickAction(40,58).execute_safely()
                 elif option_index == 3:
-                    ManualClickAction(60,58).execute()
+                    ManualClickAction(60,58).execute_safely()
             else:
                 if option_index == 0:
-                    ManualMoveAction(37,55).execute()
+                    ManualMoveAction(37,55).execute_safely()
                 elif option_index == 1:
-                    ManualMoveAction(60,55).execute()
+                    ManualMoveAction(60,55).execute_safely()
                 elif option_index == 2:
-                    ManualMoveAction(37,63).execute()
+                    ManualMoveAction(37,63).execute_safely()
                 elif option_index == 3:
-                    ManualMoveAction(60,63).execute()
+                    ManualMoveAction(60,63).execute_safely()
             return True
