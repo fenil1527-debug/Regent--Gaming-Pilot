@@ -121,7 +121,7 @@ class ReservationManager:
         Attempts to reserve 'amount' of a resource.
         Returns a reservation_id string on success, or None if insufficient balance.
         """
-        if amount <= 0:
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
             return None
 
         actual_timeout = timeout_sec if timeout_sec is not None else self.default_timeout_sec
