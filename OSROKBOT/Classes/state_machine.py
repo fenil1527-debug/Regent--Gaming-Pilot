@@ -1,5 +1,8 @@
 # OSROKBOT/Classes/state_machine.py
-import json
+try:
+    from Classes.compact_log import encode_event
+except ImportError:
+    from compact_log import encode_event
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
@@ -76,7 +79,7 @@ class StateMachine:
             "details": details or {},
         }
         try:
-            line = json.dumps(record, separators=(",", ":"))[:1000]
+            line = encode_event(record)
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except Exception:

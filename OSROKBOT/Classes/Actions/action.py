@@ -1,6 +1,9 @@
 # OSROKBOT/Classes/Actions/action.py
 from abc import ABC, abstractmethod
-import json
+try:
+    from Classes.compact_log import encode_event
+except ImportError:
+    from compact_log import encode_event
 import time
 
 try:
@@ -87,7 +90,7 @@ class Action(ABC):
             "details": details or {},
         }
         try:
-            line = json.dumps(record, separators=(",", ":"))[:1000]
+            line = encode_event(record)
             with open(log_path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except Exception:
