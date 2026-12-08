@@ -76,9 +76,9 @@ class Action(ABC):
             "ts": round(time.time(), 3),
             "mode": mode,
             "op_state": op_state,
-            "action_id": self.id,
+            "action_id": getattr(self, "id", type(self).__name__),
             "action_type": self.__class__.__name__,
-            "name": self.name,
+            "name": getattr(self, "name", type(self).__name__),
             "outcome": outcome,
             "details": details or {},
         }
@@ -143,12 +143,14 @@ class Action(ABC):
 
         # 3. Live Advisory Mode Gate (Part 76 & FLAW-02): Never click in live commercial games
         if op_mode == "LIVE_ADVISORY_MODE" and self.is_input_action():
-            msg = f"[CO-PILOT ADVICE] Recommended Action: {self.name} (ID: {self.id})"
+            name = getattr(self, "name", type(self).__name__)
+            action_id = getattr(self, "id", type(self).__name__)
+            msg = f"[CO-PILOT ADVICE] Recommended Action: {name} (ID: {action_id})"
             if signal_emitter and hasattr(signal_emitter, "emit_log"):
                 signal_emitter.emit_log(msg)
             else:
                 print(msg)
-            self.log_compact_event("ADVISORY_EMITTED", {"recommended": self.name})
+            self.log_compact_event("ADVISORY_EMITTED", {"recommended": name})
             return True
 
         # 4. Execute the child action with exception isolation (Part 47)
